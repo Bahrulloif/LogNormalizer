@@ -13,7 +13,7 @@ using System.Reflection;
 [assembly: System.Reflection.AssemblyCompanyAttribute("LogNormalizer")]
 [assembly: System.Reflection.AssemblyConfigurationAttribute("Debug")]
 [assembly: System.Reflection.AssemblyFileVersionAttribute("1.0.0.0")]
-[assembly: System.Reflection.AssemblyInformationalVersionAttribute("1.0.0")]
+[assembly: System.Reflection.AssemblyInformationalVersionAttribute("1.0.0+4b7a4412398c9ea0cad4015534b3518236301223")]
 [assembly: System.Reflection.AssemblyProductAttribute("LogNormalizer")]
 [assembly: System.Reflection.AssemblyTitleAttribute("LogNormalizer")]
 [assembly: System.Reflection.AssemblyVersionAttribute("1.0.0.0")]

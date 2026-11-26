@@ -1,0 +1,10 @@
+{
+  "version": 2,
+  "dgSpecHash": "tvD9ixPNg+o=",
+  "success": true,
+  "projectFilePath": "/home/admin/workspace/LogNormalizer/LogNormalizer.csproj",
+  "expectedPackageFiles": [
+    "/home/admin/.nuget/packages/sharpcompress/0.50.4/sharpcompress.0.50.4.nupkg.sha512"
+  ],
+  "logs": []
+}

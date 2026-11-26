@@ -1,0 +1,17 @@
+/home/admin/workspace/LogNormalizer/bin/Debug/net10.0/LogNormalizer
+/home/admin/workspace/LogNormalizer/bin/Debug/net10.0/LogNormalizer.deps.json
+/home/admin/workspace/LogNormalizer/bin/Debug/net10.0/LogNormalizer.runtimeconfig.json
+/home/admin/workspace/LogNormalizer/bin/Debug/net10.0/LogNormalizer.dll
+/home/admin/workspace/LogNormalizer/bin/Debug/net10.0/LogNormalizer.pdb
+/home/admin/workspace/LogNormalizer/obj/Debug/net10.0/LogNormalizer.GeneratedMSBuildEditorConfig.editorconfig
+/home/admin/workspace/LogNormalizer/obj/Debug/net10.0/LogNormalizer.AssemblyInfoInputs.cache
+/home/admin/workspace/LogNormalizer/obj/Debug/net10.0/LogNormalizer.AssemblyInfo.cs
+/home/admin/workspace/LogNormalizer/obj/Debug/net10.0/LogNormalizer.csproj.CoreCompileInputs.cache
+/home/admin/workspace/LogNormalizer/obj/Debug/net10.0/LogNormalizer.dll
+/home/admin/workspace/LogNormalizer/obj/Debug/net10.0/refint/LogNormalizer.dll
+/home/admin/workspace/LogNormalizer/obj/Debug/net10.0/LogNormalizer.pdb
+/home/admin/workspace/LogNormalizer/obj/Debug/net10.0/LogNormalizer.genruntimeconfig.cache
+/home/admin/workspace/LogNormalizer/obj/Debug/net10.0/ref/LogNormalizer.dll
+/home/admin/workspace/LogNormalizer/bin/Debug/net10.0/SharpCompress.dll
+/home/admin/workspace/LogNormalizer/obj/Debug/net10.0/LogNormalizer.csproj.AssemblyReference.cache
+/home/admin/workspace/LogNormalizer/obj/Debug/net10.0/LogNorma.DDED59DD.Up2Date

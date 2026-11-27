@@ -23,7 +23,7 @@ public class LokiPusher
     public LokiPusher(string lokiBaseUrl)
     {
         _httpClient = new HttpClient();
-        _pushUrl = $"{lokiBaseUrl.TrimEnd('/')}/loki/api/v1/push";
+        _pushUrl = "http://192.168.0.15:3100/loki/api/v1/push";
     }
 
     public async Task PushAsync(IReadOnlyList<LogRecord> records)

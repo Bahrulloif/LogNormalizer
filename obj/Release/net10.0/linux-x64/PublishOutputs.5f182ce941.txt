@@ -1,2 +1,0 @@
-/home/admin/workspace/LogNormalizer/publish/LogNormalizer.pdb
-/home/admin/workspace/LogNormalizer/publish/LogNormalizer

@@ -27,6 +27,10 @@ Console.WriteLine($"Найдено файлов для обработки: {disc
 var pusher = new LokiPusher(lokiUrl);
 const int batchSize = 1000;
 
+// Пакет из 1000 строк весит около 0,8 МБ, а лимит Loki на приём около 4 МБ/сек,
+// поэтому пауза в 250 мс держит скорость ниже лимита и убирает ошибки 429.
+var pauseBetweenBatches = TimeSpan.FromMilliseconds(250);
+
 var totalRecords = 0;
 
 foreach (var file in discoveredFiles)
@@ -111,7 +115,6 @@ async Task<int> ProcessPlainFile(DiscoveredLogFile file)
         var savedTime = stateStore.GetLastTimeOfDay(file.FilePath);
         if (savedTime is not null) startTimeOfDay = TimeSpan.Parse(savedTime);
     }
-
     var (records, newOffset, finalDate, finalTimeOfDay) =
         LogParser.ParseFile(file.FilePath, file.Company, startDate, startOffset, startTimeOfDay);
     var finalTimeOfDayStr = finalTimeOfDay?.ToString();
@@ -140,20 +143,21 @@ async Task<int> ProcessPlainFile(DiscoveredLogFile file)
 async Task<(bool Completed, int Dropped)> PushInBatches(List<LogRecord> records)
 {
     var dropped = 0;
+    string? firstReason = null;
 
     for (var i = 0; i < records.Count; i += batchSize)
     {
-        var batch = records.Skip(i).Take(batchSize).ToList();
+        var batch = records.GetRange(i, Math.Min(batchSize, records.Count - i));
         try
         {
             await pusher.PushAsync(batch);
+            await Task.Delay(pauseBetweenBatches);
         }
         catch (LokiEntriesTooOldException ex)
         {
-            // Не временный сбой — Loki никогда не примет эти записи (слишком старые
-            // для текущей позиции стрима). Пропускаем их и идём дальше, иначе весь
-            // файл, включая свежие записи после этой точки, застрянет навсегда.
-            Console.WriteLine($"  {batch.Count} записей навсегда отклонены Loki как слишком старые, пропускаю: {ex.Message}");
+            // Loki никогда не примет эти записи (слишком старые) — пропускаем пакет,
+            // иначе файл застрянет навсегда. Подробности печатаем один раз на файл.
+            firstReason ??= ex.Message;
             dropped += batch.Count;
         }
         catch (Exception ex)
@@ -161,6 +165,11 @@ async Task<(bool Completed, int Dropped)> PushInBatches(List<LogRecord> records)
             Console.WriteLine($"Ошибка при отправке батча ({batch.Count} записей): {ex.Message}");
             return (false, dropped);
         }
+    }
+
+    if (dropped > 0)
+    {
+        Console.WriteLine($"  {dropped} записей навсегда отклонены Loki как слишком старые, пропущены. Пример: {firstReason}");
     }
 
     return (true, dropped);

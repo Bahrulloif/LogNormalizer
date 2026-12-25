@@ -93,7 +93,9 @@ public class LokiPusher
 
                 var errorBody = await response.Content.ReadAsStringAsync();
                 if ((int)response.StatusCode == 400 &&
-                    errorBody.Contains("too far behind", StringComparison.OrdinalIgnoreCase))
+                    (errorBody.Contains("too far behind", StringComparison.OrdinalIgnoreCase) ||
+                     errorBody.Contains("timestamp too old", StringComparison.OrdinalIgnoreCase) ||
+                     errorBody.Contains("too old", StringComparison.OrdinalIgnoreCase)))
                     throw new LokiEntriesTooOldException(errorBody);
 
                 var error = new Exception("Loki push failed: " +
@@ -152,19 +154,55 @@ public class LokiPusher
                     .Select(r => new[]
                     {
                         ToUnixNanoseconds(r.Timestamp),
-                        JsonSerializer.Serialize(new
-                        {
-                            thread = r.Thread,
-                            logger = r.Logger,
-                            message = r.Message,
-                            source_file = r.SourceFile
-                        }, PayloadJsonOptions)
+                        SerializeEntry(r)
                     })
                     .ToList()
             })
             .ToList();
 
         return new LokiPushRequest { Streams = streams };
+    }
+
+    private static string SerializeEntry(LogRecord record)
+    {
+        const int maxLokiLineBytes = 240 * 1024;
+        const string marker = "\\n...[MESSAGE TRUNCATED: serialized Loki line size limit]";
+
+        string Serialize(string message) => JsonSerializer.Serialize(new
+        {
+            thread = record.Thread,
+            logger = record.Logger,
+            message,
+            source_file = record.SourceFile
+        }, PayloadJsonOptions);
+
+        var full = Serialize(record.Message);
+        if (Encoding.UTF8.GetByteCount(full) <= maxLokiLineBytes)
+            return full;
+
+        // Жёсткая проверка именно сериализованной строки: управляющие символы могут
+        // расширяться при JSON-кодировании даже после ограничения исходного текста.
+        var low = 0;
+        var high = record.Message.Length;
+        while (low < high)
+        {
+            var mid = (low + high + 1) / 2;
+            if (mid < record.Message.Length && mid > 0 &&
+                char.IsHighSurrogate(record.Message[mid - 1]))
+                mid--;
+
+            var candidate = Serialize(record.Message[..mid] + marker);
+            if (Encoding.UTF8.GetByteCount(candidate) <= maxLokiLineBytes)
+                low = mid;
+            else
+                high = mid - 1;
+        }
+
+        if (low < record.Message.Length && low > 0 &&
+            char.IsHighSurrogate(record.Message[low - 1]))
+            low--;
+
+        return Serialize(record.Message[..low] + marker);
     }
 
     private static string ToUnixNanoseconds(string isoTimestamp)

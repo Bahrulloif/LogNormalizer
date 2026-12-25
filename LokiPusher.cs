@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Text;
+using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
@@ -12,6 +13,10 @@ public class LokiPusher
     private const int MaxAttempts = 6;
     private static readonly TimeSpan InitialRetryDelay = TimeSpan.FromSeconds(1);
     private static readonly TimeSpan MaxRetryDelay = TimeSpan.FromSeconds(30);
+    private static readonly JsonSerializerOptions PayloadJsonOptions = new()
+    {
+        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
+    };
 
     private readonly HttpClient _httpClient;
     private readonly string _pushUrl;
@@ -61,7 +66,9 @@ public class LokiPusher
     private async Task PushWithRetryAsync(IReadOnlyList<LogRecord> records)
     {
         var payload = BuildPayload(records);
-        var payloadBytes = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(payload));
+        // Не экранируем кириллицу как \\uXXXX: Loki ограничивает размер уже
+        // сформированной строки, а двойное экранирование сильно раздувает payload.
+        var payloadBytes = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(payload, PayloadJsonOptions));
         var delay = InitialRetryDelay;
         Exception? lastError = null;
 
@@ -151,7 +158,7 @@ public class LokiPusher
                             logger = r.Logger,
                             message = r.Message,
                             source_file = r.SourceFile
-                        })
+                        }, PayloadJsonOptions)
                     })
                     .ToList()
             })

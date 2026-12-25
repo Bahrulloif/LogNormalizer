@@ -11,6 +11,7 @@ namespace LogNormalizer;
 public class LokiPusher
 {
     private const int MaxAttempts = 6;
+    private const int MaxPayloadBytes = 1024 * 1024;
     private static readonly TimeSpan InitialRetryDelay = TimeSpan.FromSeconds(1);
     private static readonly TimeSpan MaxRetryDelay = TimeSpan.FromSeconds(30);
     private static readonly JsonSerializerOptions PayloadJsonOptions = new()
@@ -46,6 +47,13 @@ public class LokiPusher
             await PushWithRetryAsync(orderedRecords);
             return 0;
         }
+        catch (LokiPayloadTooLargeException) when (orderedRecords.Count > 1)
+        {
+            var middle = orderedRecords.Count / 2;
+            var leftDropped = await PushAsync(orderedRecords.Take(middle).ToList());
+            var rightDropped = await PushAsync(orderedRecords.Skip(middle).ToList());
+            return leftDropped + rightDropped;
+        }
         catch (LokiEntriesTooOldException) when (orderedRecords.Count > 1)
         {
             // Loki отклоняет весь HTTP batch, если в нём есть одна запись слишком далеко
@@ -69,6 +77,9 @@ public class LokiPusher
         // Не экранируем кириллицу как \\uXXXX: Loki ограничивает размер уже
         // сформированной строки, а двойное экранирование сильно раздувает payload.
         var payloadBytes = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(payload, PayloadJsonOptions));
+        if (payloadBytes.Length > MaxPayloadBytes)
+            throw new LokiPayloadTooLargeException(
+                "Serialized Loki batch is " + payloadBytes.Length + " bytes; limit is " + MaxPayloadBytes + ".");
         var delay = InitialRetryDelay;
         Exception? lastError = null;
 
@@ -210,6 +221,7 @@ public class LokiPusher
 }
 
 public sealed class LokiEntriesTooOldException(string message) : Exception(message);
+public sealed class LokiPayloadTooLargeException(string message) : Exception(message);
 
 public class LokiPushRequest
 {

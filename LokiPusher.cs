@@ -32,18 +32,22 @@ public class LokiPusher
         if (records.Count == 0)
             return 0;
 
+        // Перед рекурсивным делением сохраняем хронологический порядок внутри всех
+        // stream: иначе после отправки первой половины вторая может оказаться старее.
+        var orderedRecords = records.OrderBy(r => r.Timestamp, StringComparer.Ordinal).ToList();
+
         try
         {
-            await PushWithRetryAsync(records);
+            await PushWithRetryAsync(orderedRecords);
             return 0;
         }
-        catch (LokiEntriesTooOldException) when (records.Count > 1)
+        catch (LokiEntriesTooOldException) when (orderedRecords.Count > 1)
         {
             // Loki отклоняет весь HTTP batch, если в нём есть одна запись слишком далеко
             // позади. Делим batch, чтобы сохранить пригодные записи и изолировать отказ.
-            var middle = records.Count / 2;
-            var droppedLeft = await PushAsync(records.Take(middle).ToList());
-            var droppedRight = await PushAsync(records.Skip(middle).ToList());
+            var middle = orderedRecords.Count / 2;
+            var droppedLeft = await PushAsync(orderedRecords.Take(middle).ToList());
+            var droppedRight = await PushAsync(orderedRecords.Skip(middle).ToList());
             return droppedLeft + droppedRight;
         }
         catch (LokiEntriesTooOldException)

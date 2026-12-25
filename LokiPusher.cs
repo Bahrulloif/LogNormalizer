@@ -166,7 +166,7 @@ public class LokiPusher
     private static string SerializeEntry(LogRecord record)
     {
         const int maxLokiLineBytes = 240 * 1024;
-        const string marker = "\\n...[MESSAGE TRUNCATED: serialized Loki line size limit]";
+        const string marker = "\n...[MESSAGE TRUNCATED: serialized Loki line size limit]";
 
         string Serialize(string message) => JsonSerializer.Serialize(new
         {
@@ -187,10 +187,6 @@ public class LokiPusher
         while (low < high)
         {
             var mid = (low + high + 1) / 2;
-            if (mid < record.Message.Length && mid > 0 &&
-                char.IsHighSurrogate(record.Message[mid - 1]))
-                mid--;
-
             var candidate = Serialize(record.Message[..mid] + marker);
             if (Encoding.UTF8.GetByteCount(candidate) <= maxLokiLineBytes)
                 low = mid;

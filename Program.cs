@@ -83,7 +83,8 @@ async Task<(long Sent, long Dropped)> ProcessCompressedFile(DiscoveredLogFile fi
     stateStore.Save();
 
     Console.WriteLine("  Архив обработан: " + result.TotalRecords +
-        " записей; отправлено в этом запуске: " + sent);
+        " записей; отправлено в этом запуске: " + sent +
+        "; пропущено как слишком старые: " + dropped);
     return (sent, dropped);
 }
 

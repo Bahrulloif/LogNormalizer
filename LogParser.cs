@@ -325,8 +325,6 @@ public static class LogParser
             while (low < high)
             {
                 var mid = (low + high + 1) / 2;
-                if (mid < value.Length && mid > 0 && char.IsHighSurrogate(value[mid - 1]))
-                    mid--;
                 if (Encoding.UTF8.GetByteCount(value.AsSpan(0, mid)) <= maxBytes)
                     low = mid;
                 else

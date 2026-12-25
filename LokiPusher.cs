@@ -70,7 +70,15 @@ public class LokiPusher
             {
                 using var response = await _httpClient.PostAsync(_pushUrl, content);
                 if (response.IsSuccessStatusCode)
+                {
+                    // Ограничиваем скорость ниже лимита Loki на один stream (3 MB/s).
+                    // Batch в программе ограничен примерно 1 MiB; небольшая пауза между
+                    // успешными запросами предотвращает серию мгновенных push-запросов.
+                    var pacingDelayMs = Math.Max(100, (int)Math.Ceiling(
+                        payloadBytes.Length * 1000d / (2.5 * 1024 * 1024)));
+                    await Task.Delay(pacingDelayMs);
                     return;
+                }
 
                 var errorBody = await response.Content.ReadAsStringAsync();
                 if ((int)response.StatusCode == 400 &&

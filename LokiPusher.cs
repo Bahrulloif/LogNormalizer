@@ -65,8 +65,6 @@ public class LokiPusher
         }
         catch (LokiEntriesTooOldException)
         {
-            Console.WriteLine("  Одна запись отклонена Loki как слишком старая: " +
-                records[0].SourceFile + " / " + records[0].Timestamp);
             return 1;
         }
     }

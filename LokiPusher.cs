@@ -1,79 +1,119 @@
 using System.Globalization;
-using System.Net.Http.Json;
+using System.Net;
+using System.Net.Http.Headers;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
 namespace LogNormalizer;
 
-// Loki навсегда (не временно) отклоняет записи, если их время слишком сильно отстаёт
-// от уже принятых данных этого стрима — повторная отправка тут не поможет никогда.
-public sealed class LokiEntriesTooOldException(string message) : Exception(message);
-
 public class LokiPusher
 {
-    private const int MaxAttempts = 3;
+    private const int MaxAttempts = 6;
     private static readonly TimeSpan InitialRetryDelay = TimeSpan.FromSeconds(1);
+    private static readonly TimeSpan MaxRetryDelay = TimeSpan.FromSeconds(30);
 
     private readonly HttpClient _httpClient;
     private readonly string _pushUrl;
 
     public LokiPusher(string lokiBaseUrl)
     {
-        _httpClient = new HttpClient();
-        _pushUrl = "http://192.168.0.15:3100/loki/api/v1/push";
+        if (!Uri.TryCreate(lokiBaseUrl, UriKind.Absolute, out var baseUri))
+            throw new ArgumentException("Некорректный Loki URL: " + lokiBaseUrl, nameof(lokiBaseUrl));
+
+        _httpClient = new HttpClient { Timeout = TimeSpan.FromSeconds(45) };
+        _pushUrl = new Uri(baseUri, "/loki/api/v1/push").ToString();
     }
 
-    public async Task PushAsync(IReadOnlyList<LogRecord> records)
+    // Возвращает число записей, окончательно отклонённых Loki как слишком старые.
+    // Остальные ошибки пробрасываются: checkpoint для такого batch не продвигается.
+    public async Task<int> PushAsync(IReadOnlyList<LogRecord> records)
     {
         if (records.Count == 0)
-            return;
+            return 0;
 
+        try
+        {
+            await PushWithRetryAsync(records);
+            return 0;
+        }
+        catch (LokiEntriesTooOldException) when (records.Count > 1)
+        {
+            // Loki отклоняет весь HTTP batch, если в нём есть одна запись слишком далеко
+            // позади. Делим batch, чтобы сохранить пригодные записи и изолировать отказ.
+            var middle = records.Count / 2;
+            var droppedLeft = await PushAsync(records.Take(middle).ToList());
+            var droppedRight = await PushAsync(records.Skip(middle).ToList());
+            return droppedLeft + droppedRight;
+        }
+        catch (LokiEntriesTooOldException)
+        {
+            Console.WriteLine("  Одна запись отклонена Loki как слишком старая: " +
+                records[0].SourceFile + " / " + records[0].Timestamp);
+            return 1;
+        }
+    }
+
+    private async Task PushWithRetryAsync(IReadOnlyList<LogRecord> records)
+    {
         var payload = BuildPayload(records);
+        var payloadBytes = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(payload));
         var delay = InitialRetryDelay;
         Exception? lastError = null;
 
         for (var attempt = 1; attempt <= MaxAttempts; attempt++)
         {
-            HttpResponseMessage? response = null;
+            using var content = new ByteArrayContent(payloadBytes);
+            content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
+
             try
             {
-                response = await _httpClient.PostAsJsonAsync(_pushUrl, payload);
-            }
-            catch (Exception ex)
-            {
-                lastError = ex; // сетевая ошибка/таймаут — попробуем ещё раз
-            }
-
-            if (response is not null)
-            {
+                using var response = await _httpClient.PostAsync(_pushUrl, content);
                 if (response.IsSuccessStatusCode)
                     return;
 
                 var errorBody = await response.Content.ReadAsStringAsync();
-
-                // Отдельно от прочих 4xx: "entry too far behind" — это постоянный отказ
-                // (данные слишком старые для текущей позиции стрима в Loki), а не сбой,
-                // который можно повторить позже. Вызывающий код должен пропустить эти
-                // записи и продолжить со следующего батча, а не блокировать весь файл.
-                if ((int)response.StatusCode == 400 && errorBody.Contains("too far behind", StringComparison.OrdinalIgnoreCase))
+                if ((int)response.StatusCode == 400 &&
+                    errorBody.Contains("too far behind", StringComparison.OrdinalIgnoreCase))
                     throw new LokiEntriesTooOldException(errorBody);
 
-                var error = new Exception($"Loki push failed: {(int)response.StatusCode} {errorBody}");
+                var error = new Exception("Loki push failed: " +
+                    (int)response.StatusCode + " " + errorBody);
 
-                // Прочие ошибки клиента (например, некорректный payload) повторной
-                // отправкой не лечатся.
-                if ((int)response.StatusCode is >= 400 and < 500)
+                if ((int)response.StatusCode is >= 400 and < 500 &&
+                    response.StatusCode != (HttpStatusCode)429)
                     throw error;
 
                 lastError = error;
+
+                if (attempt < MaxAttempts)
+                {
+                    var retryAfter = response.Headers.RetryAfter?.Delta;
+                    if (retryAfter is null && response.Headers.RetryAfter?.Date is DateTimeOffset retryDate)
+                        retryAfter = retryDate - DateTimeOffset.UtcNow;
+
+                    var wait = retryAfter is not null && retryAfter > TimeSpan.Zero
+                        ? retryAfter.Value
+                        : delay;
+                    await Task.Delay(wait > MaxRetryDelay ? MaxRetryDelay : wait);
+                }
+            }
+            catch (LokiEntriesTooOldException)
+            {
+                throw;
+            }
+            catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
+            {
+                lastError = ex;
+                if (attempt < MaxAttempts)
+                    await Task.Delay(delay);
             }
 
-            if (attempt == MaxAttempts)
-                throw lastError ?? new Exception("Loki push failed after retries");
-
-            await Task.Delay(delay);
-            delay *= 2;
+            if (attempt < MaxAttempts && delay < MaxRetryDelay)
+                delay = TimeSpan.FromMilliseconds(Math.Min(delay.TotalMilliseconds * 2, MaxRetryDelay.TotalMilliseconds));
         }
+
+        throw lastError ?? new Exception("Loki push failed after retries");
     }
 
     private static LokiPushRequest BuildPayload(IReadOnlyList<LogRecord> records)
@@ -89,7 +129,7 @@ public class LokiPusher
                     ["job"] = "log-normalizer"
                 },
                 Values = group
-                    .OrderBy(r => r.Timestamp)
+                    .OrderBy(r => r.Timestamp, StringComparer.Ordinal)
                     .Select(r => new[]
                     {
                         ToUnixNanoseconds(r.Timestamp),
@@ -110,16 +150,13 @@ public class LokiPusher
 
     private static string ToUnixNanoseconds(string isoTimestamp)
     {
-        // Строки лога не содержат часового пояса, поэтому используем явно
-        // сконфигурированное смещение (LogTimeZone), а не локальный TZ хост-машины —
-        // иначе поведение будет зависеть от того, где именно запущен процесс.
         var dateTime = DateTime.Parse(isoTimestamp, CultureInfo.InvariantCulture, DateTimeStyles.None);
         var offsetTime = new DateTimeOffset(dateTime, LogTimeZone.Offset);
-        var milliseconds = offsetTime.ToUnixTimeMilliseconds();
-        var nanoseconds = milliseconds * 1_000_000L;
-        return nanoseconds.ToString();
+        return (offsetTime.ToUnixTimeMilliseconds() * 1_000_000L).ToString(CultureInfo.InvariantCulture);
     }
 }
+
+public sealed class LokiEntriesTooOldException(string message) : Exception(message);
 
 public class LokiPushRequest
 {

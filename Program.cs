@@ -12,156 +12,131 @@ var lokiUrl = args[1];
 
 if (!Directory.Exists(rootPath))
 {
-    Console.WriteLine($"Папка не найдена: {rootPath}");
+    Console.WriteLine("Папка не найдена: " + rootPath);
     return;
 }
 
 var statePath = Path.Combine(rootPath, ".lognormalizer-state.json");
 var stateStore = new StateStore(statePath);
-
-// Discover уже возвращает файлы, отсортированные по компании и дате — это важно:
-// Loki отклоняет "запоздавшие" (out-of-order) записи в рамках одного стрима.
 var discoveredFiles = LogFileDiscovery.Discover(rootPath);
-Console.WriteLine($"Найдено файлов для обработки: {discoveredFiles.Count}");
+Console.WriteLine("Найдено файлов для обработки: " + discoveredFiles.Count);
 
 var pusher = new LokiPusher(lokiUrl);
-const int batchSize = 1000;
+const int maxBatchRecords = 200;
+const int maxBatchBytes = 1024 * 1024;
 
-var totalRecords = 0;
+long totalRecords = 0;
+long totalDropped = 0;
 
 foreach (var file in discoveredFiles)
 {
     try
     {
-        totalRecords += file.IsCompressed
+        var result = file.IsCompressed
             ? await ProcessCompressedFile(file)
             : await ProcessPlainFile(file);
+
+        totalRecords += result.Sent;
+        totalDropped += result.Dropped;
     }
     catch (Exception ex)
     {
-        // Не даём одному повреждённому/недоступному файлу уронить весь прогон —
-        // состояние по уже обработанным файлам к этому моменту уже сохранено на диск.
-        Console.WriteLine($"Неожиданная ошибка при обработке {file.FilePath}: {ex.Message}");
+        Console.WriteLine("Ошибка при обработке " + file.FilePath + ": " + ex);
     }
 }
 
 Console.WriteLine();
-Console.WriteLine($"Готово. Всего новых записей: {totalRecords}");
+Console.WriteLine("Готово. Отправлено новых записей: " + totalRecords +
+    "; окончательно отклонено Loki: " + totalDropped);
 
-async Task<int> ProcessCompressedFile(DiscoveredLogFile file)
+async Task<(long Sent, long Dropped)> ProcessCompressedFile(DiscoveredLogFile file)
 {
-    var doneOffset = stateStore.GetOffset(file.FilePath);
     var currentSize = new FileInfo(file.FilePath).Length;
+    var state = stateStore.GetState(file.FilePath);
+    if (state.Offset == currentSize)
+        return (0, 0);
 
-    if (doneOffset == currentSize)
+    var alreadyProcessed = state.ProcessedRecords;
+    long sent = 0;
+    long dropped = 0;
+
+    Console.WriteLine("  Архив: " + file.FilePath +
+        "; продолжение с записи " + alreadyProcessed);
+
+    async Task OnBatch(IReadOnlyList<LogRecord> batch)
     {
-        return 0;
+        var rejected = await pusher.PushAsync(batch);
+        dropped += rejected;
+        sent += batch.Count - rejected;
+
+        var last = batch[^1];
+        stateStore.SetProgress(file.FilePath, 0, processedRecords: last.RecordIndex);
+        stateStore.Save();
     }
 
-    List<LogRecord> compressedRecords;
-    try
-    {
-        compressedRecords = LogParser.ParseCompressedFile(file.FilePath, file.Company, file.LogDate);
-    }
-    catch (Exception ex)
-    {
-        Console.WriteLine($"Не удалось распаковать архив {file.FilePath}: {ex.Message}");
-        return 0;
-    }
+    var result = await LogParser.ParseCompressedFileAsync(
+        file.FilePath, file.Company, file.LogDate, alreadyProcessed,
+        maxBatchRecords, maxBatchBytes, OnBatch);
 
-    Console.WriteLine($"  {file.FilePath} ({file.Company}, {file.LogDate}, архив): {compressedRecords.Count} записей");
-
-    var (completed, dropped) = await PushInBatches(compressedRecords);
-    if (!completed)
-    {
-        Console.WriteLine($"  Не все записи из {file.FilePath} отправлены — состояние не обновляю, повтор при следующем запуске");
-        return 0;
-    }
-
-    stateStore.SetProgress(file.FilePath, currentSize);
+    stateStore.SetProgress(file.FilePath, currentSize,
+        processedRecords: 0);
     stateStore.Save();
-    return compressedRecords.Count - dropped;
+
+    Console.WriteLine("  Архив обработан: " + result.TotalRecords +
+        " записей; отправлено в этом запуске: " + sent);
+    return (sent, dropped);
 }
 
-async Task<int> ProcessPlainFile(DiscoveredLogFile file)
+async Task<(long Sent, long Dropped)> ProcessPlainFile(DiscoveredLogFile file)
 {
-    var startOffset = stateStore.GetOffset(file.FilePath);
     var currentSize = new FileInfo(file.FilePath).Length;
-
-    // Файл мог быть пересоздан/обрезан приложением между запусками (например, после
-    // рестарта сервиса) — тогда старый офсет и унаследованная дата больше не относятся
-    // к текущему содержимому: читаем заново и берём свежую дату вместо старой.
+    var startOffset = stateStore.GetOffset(file.FilePath);
     var wasReset = currentSize < startOffset;
     if (wasReset)
-    {
         startOffset = 0;
-    }
 
-    // Для "живого" .log-файла дата не известна из имени файла — если уже обрабатывали
-    // этот файл раньше (и он не был пересоздан), продолжаем с той даты и того времени,
-    // на которых остановились, а не заново берём "сегодня". Время последней строки
-    // обязательно нужно для определения перехода через полночь, если этот переход
-    // пришёлся ровно на границу между двумя запусками cron (см. LineAccumulator).
     var startDate = file.IsActive && !wasReset
         ? stateStore.GetLastDate(file.FilePath) ?? file.LogDate
         : file.LogDate;
+
     TimeSpan? startTimeOfDay = null;
     if (file.IsActive && !wasReset)
     {
         var savedTime = stateStore.GetLastTimeOfDay(file.FilePath);
-        if (savedTime is not null) startTimeOfDay = TimeSpan.Parse(savedTime);
+        if (savedTime is not null && TimeSpan.TryParse(savedTime, out var parsed))
+            startTimeOfDay = parsed;
     }
 
-    var (records, newOffset, finalDate, finalTimeOfDay) =
-        LogParser.ParseFile(file.FilePath, file.Company, startDate, startOffset, startTimeOfDay);
-    var finalTimeOfDayStr = finalTimeOfDay?.ToString();
+    long sent = 0;
+    long dropped = 0;
 
-    if (records.Count == 0)
+    async Task OnBatch(IReadOnlyList<LogRecord> batch)
     {
-        stateStore.SetProgress(file.FilePath, newOffset, file.IsActive ? finalDate : null, file.IsActive ? finalTimeOfDayStr : null);
+        var rejected = await pusher.PushAsync(batch);
+        dropped += rejected;
+        sent += batch.Count - rejected;
+
+        var last = batch[^1];
+        stateStore.SetProgress(file.FilePath, last.CheckpointOffset,
+            file.IsActive ? last.RecordDate : null,
+            file.IsActive ? last.RecordTimeOfDay : null);
         stateStore.Save();
-        return 0;
     }
 
-    Console.WriteLine($"  {file.FilePath} ({file.Company}, {startDate}): {records.Count} новых записей");
+    var result = await LogParser.ParsePlainFileAsync(
+        file.FilePath, file.Company, startDate, startOffset, startTimeOfDay,
+        acceptFinalUnterminatedLine: !file.IsActive,
+        maxBatchRecords, maxBatchBytes, OnBatch);
 
-    var (completed, dropped) = await PushInBatches(records);
-    if (!completed)
-    {
-        Console.WriteLine($"  Не все записи из {file.FilePath} отправлены — состояние не обновляю, повтор при следующем запуске");
-        return 0;
-    }
-
-    stateStore.SetProgress(file.FilePath, newOffset, file.IsActive ? finalDate : null, file.IsActive ? finalTimeOfDayStr : null);
+    // Продвигаем позицию до последней полной строки, включая строки до первой записи.
+    // При активном файле незавершённая последняя строка остаётся на повторное чтение.
+    stateStore.SetProgress(file.FilePath, result.FinalOffset,
+        file.IsActive ? result.FinalDate : null,
+        file.IsActive ? result.FinalTimeOfDay?.ToString() : null);
     stateStore.Save();
-    return records.Count - dropped;
-}
 
-async Task<(bool Completed, int Dropped)> PushInBatches(List<LogRecord> records)
-{
-    var dropped = 0;
-
-    for (var i = 0; i < records.Count; i += batchSize)
-    {
-        var batch = records.Skip(i).Take(batchSize).ToList();
-        try
-        {
-            await pusher.PushAsync(batch);
-        }
-        catch (LokiEntriesTooOldException ex)
-        {
-            // Не временный сбой — Loki никогда не примет эти записи (слишком старые
-            // для текущей позиции стрима). Пропускаем их и идём дальше, иначе весь
-            // файл, включая свежие записи после этой точки, застрянет навсегда.
-            Console.WriteLine($"  {batch.Count} записей навсегда отклонены Loki как слишком старые, пропускаю: {ex.Message}");
-            dropped += batch.Count;
-        }
-        catch (Exception ex)
-        {
-            Console.WriteLine($"Ошибка при отправке батча ({batch.Count} записей): {ex.Message}");
-            return (false, dropped);
-        }
-    }
-
-    return (true, dropped);
+    if (sent > 0 || dropped > 0)
+        Console.WriteLine("  " + file.FilePath + ": отправлено " + sent +
+            ", пропущено как слишком старые " + dropped);
+    return (sent, dropped);
 }

@@ -5,17 +5,12 @@ namespace LogNormalizer;
 public class FileState
 {
     public long Offset { get; set; }
-
-    // Дата последней обработанной строки. Используется только для "живых" (недатированных)
-    // .log-файлов, чтобы корректно продолжить нумерацию дней между запусками,
-    // даже если normalizer не запускался ровно в полночь.
     public string? LastDate { get; set; }
-
-    // Время суток последней обработанной строки (для определения перехода через полночь).
-    // Обязательно должно переживать перезапуск процесса: полночь может прийтись ровно
-    // на границу между двумя запусками cron, и тогда новому запуску не с чем сравнить
-    // первую же строку, если это время не сохранено с прошлого раза.
     public string? LastTimeOfDay { get; set; }
+
+    // Для .bz2: число уже успешно обработанных записей после начала архива.
+    // Архив при возобновлении распаковывается с начала, но обработанные записи пропускаются.
+    public long ProcessedRecords { get; set; }
 }
 
 public class StateStore
@@ -35,7 +30,6 @@ public class StateStore
             return new Dictionary<string, FileState>();
 
         var json = File.ReadAllText(_statePath);
-
         try
         {
             var loaded = JsonSerializer.Deserialize<Dictionary<string, FileState>>(json);
@@ -44,7 +38,7 @@ public class StateStore
         }
         catch (JsonException)
         {
-            // Возможно, это старый формат состояния (простой offset без даты) — пробуем ниже.
+            // Поддержка старого формата ниже.
         }
 
         try
@@ -55,28 +49,27 @@ public class StateStore
         }
         catch (JsonException)
         {
-            Console.WriteLine($"Не удалось прочитать файл состояния {_statePath}, начинаю с чистого состояния.");
+            Console.WriteLine("Не удалось прочитать файл состояния " + _statePath +
+                "; использую пустое состояние.");
         }
 
         return new Dictionary<string, FileState>();
     }
 
-    public long GetOffset(string filePath)
-    {
-        return _state.TryGetValue(filePath, out var state) ? state.Offset : 0;
-    }
+    public FileState GetState(string filePath) =>
+        _state.TryGetValue(filePath, out var state) ? state : new FileState();
 
-    public string? GetLastDate(string filePath)
-    {
-        return _state.TryGetValue(filePath, out var state) ? state.LastDate : null;
-    }
+    public long GetOffset(string filePath) => GetState(filePath).Offset;
+    public string? GetLastDate(string filePath) => GetState(filePath).LastDate;
+    public string? GetLastTimeOfDay(string filePath) => GetState(filePath).LastTimeOfDay;
+    public long GetProcessedRecords(string filePath) => GetState(filePath).ProcessedRecords;
 
-    public string? GetLastTimeOfDay(string filePath)
-    {
-        return _state.TryGetValue(filePath, out var state) ? state.LastTimeOfDay : null;
-    }
-
-    public void SetProgress(string filePath, long offset, string? lastDate = null, string? lastTimeOfDay = null)
+    public void SetProgress(
+        string filePath,
+        long offset,
+        string? lastDate = null,
+        string? lastTimeOfDay = null,
+        long? processedRecords = null)
     {
         if (!_state.TryGetValue(filePath, out var state))
         {
@@ -89,6 +82,8 @@ public class StateStore
             state.LastDate = lastDate;
         if (lastTimeOfDay is not null)
             state.LastTimeOfDay = lastTimeOfDay;
+        if (processedRecords is not null)
+            state.ProcessedRecords = processedRecords.Value;
     }
 
     public void Save()

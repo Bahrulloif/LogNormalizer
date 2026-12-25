@@ -261,7 +261,7 @@ public static class LogParser
             var match = LinePattern.Match(_pendingLine);
             var message = _pendingMessage;
             if (_extraLines.Length > 0)
-                message += "\n" + _extraLines;
+                message += _extraLines;
 
             if (_messageTruncated)
                 message += TruncatedMarker;

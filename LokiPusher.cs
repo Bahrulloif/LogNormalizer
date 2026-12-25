@@ -122,7 +122,7 @@ public class LokiPusher
                     if (retryAfter is null && response.Headers.RetryAfter?.Date is DateTimeOffset retryDate)
                         retryAfter = retryDate - DateTimeOffset.UtcNow;
 
-                    var wait = retryAfter is not null && retryAfter > TimeSpan.Zero
+                    var wait = retryAfter.HasValue && retryAfter.Value > TimeSpan.Zero
                         ? retryAfter.Value
                         : delay;
                     await Task.Delay(wait > MaxRetryDelay ? MaxRetryDelay : wait);

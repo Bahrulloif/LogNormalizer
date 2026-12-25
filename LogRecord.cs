@@ -1,16 +1,22 @@
+using System.Text.Json.Serialization;
+
 namespace LogNormalizer;
 
 /// <summary>
-/// Единая нормализованная структура записи лога,
-/// независимо от того, из какой компании и в каком исходном формате она пришла.
+/// Нормализованная запись лога. Служебные поля checkpoint не попадают в Loki payload.
 /// </summary>
 public class LogRecord
 {
-    public required string Timestamp { get; set; }   // ISO 8601, например 2026-09-06T00:01:47.707
-    public required string Company { get; set; }      // winmobile, babilon-m, ...
-    public required string Level { get; set; }        // INFO, DEBUG, ERROR
-    public required string Thread { get; set; }        // имя потока, может содержать пробелы
-    public required string Logger { get; set; }        // очищенное имя логгера (без :info:104)
-    public required string Message { get; set; }        // текст сообщения, может быть многострочным
-    public required string SourceFile { get; set; }     // имя исходного файла лога
+    public required string Timestamp { get; set; }
+    public required string Company { get; set; }
+    public required string Level { get; set; }
+    public required string Thread { get; set; }
+    public required string Logger { get; set; }
+    public required string Message { get; set; }
+    public required string SourceFile { get; set; }
+
+    [JsonIgnore] public long CheckpointOffset { get; set; }
+    [JsonIgnore] public long RecordIndex { get; set; }
+    [JsonIgnore] public string RecordDate { get; set; } = "";
+    [JsonIgnore] public string RecordTimeOfDay { get; set; } = "";
 }

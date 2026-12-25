@@ -64,15 +64,24 @@ public static class LogParser
             }
         }
 
-        var finalRecord = accumulator.Flush(lastCompleteOffset);
-        if (finalRecord is not null)
+        // Для активного файла нельзя завершать последнюю запись на EOF: следующие
+        // строки могут быть продолжением многострочного сообщения. Оставляем offset
+        // на начале этой записи и дочитываем её при следующем запуске.
+        if (acceptFinalUnterminatedLine)
         {
-            totalRecords++;
-            await batch.AddAsync(finalRecord);
+            var finalRecord = accumulator.Flush(lastCompleteOffset);
+            if (finalRecord is not null)
+            {
+                totalRecords++;
+                await batch.AddAsync(finalRecord);
+            }
         }
 
         await batch.FlushAsync();
-        return new ParserResult(lastCompleteOffset, accumulator.CurrentDate, accumulator.LastTimeOfDay, totalRecords);
+        var finalOffset = !acceptFinalUnterminatedLine && accumulator.HasPending
+            ? accumulator.PendingStartOffset
+            : lastCompleteOffset;
+        return new ParserResult(finalOffset, accumulator.CurrentDate, accumulator.LastTimeOfDay, totalRecords);
     }
 
     public static async Task<ParserResult> ParseCompressedFileAsync(
@@ -180,7 +189,11 @@ public static class LogParser
         private string? _pendingLine;
         private string _pendingDate = "";
         private string _pendingTime = "";
-        private bool _pendingWasTruncated;
+        private string _pendingMessage = "";
+        private long _pendingStartOffset;
+
+        public bool HasPending => _pendingLine is not null;
+        public long PendingStartOffset => _pendingStartOffset;
         private readonly StringBuilder _extraLines = new();
         private int _messageBytes;
         private bool _messageTruncated;
@@ -219,10 +232,17 @@ public static class LogParser
                 _pendingLine = rawLine;
                 _pendingDate = CurrentDate;
                 _pendingTime = timeOfDay.ToString();
-                _pendingWasTruncated = lineWasTruncated;
+                _pendingStartOffset = lineStartOffset;
                 _extraLines.Clear();
-                _messageBytes = Encoding.UTF8.GetByteCount(match.Groups["message"].Value);
-                _messageTruncated = lineWasTruncated;
+
+                _pendingMessage = match.Groups["message"].Value;
+                _messageBytes = Encoding.UTF8.GetByteCount(_pendingMessage);
+                _messageTruncated = lineWasTruncated || _messageBytes > MaxMessageBytes;
+                if (_messageBytes > MaxMessageBytes)
+                {
+                    _pendingMessage = Utf8Prefix(_pendingMessage, MaxMessageBytes);
+                    _messageBytes = Encoding.UTF8.GetByteCount(_pendingMessage);
+                }
 
                 return completed;
             }
@@ -239,7 +259,7 @@ public static class LogParser
                 return null;
 
             var match = LinePattern.Match(_pendingLine);
-            var message = match.Groups["message"].Value;
+            var message = _pendingMessage;
             if (_extraLines.Length > 0)
                 message += "\n" + _extraLines;
 
@@ -267,6 +287,7 @@ public static class LogParser
                     " превышает безопасный размер; хвост сообщения сокращён перед отправкой в Loki.");
 
             _pendingLine = null;
+            _pendingMessage = "";
             _extraLines.Clear();
             return record;
         }
